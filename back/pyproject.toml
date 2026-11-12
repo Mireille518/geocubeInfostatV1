@@ -1,0 +1,61 @@
+[project]
+name = "geocube-migration"
+version = "0.1.0"
+description = "Plateforme de migration et synchronisation PostgreSQL/PostGIS -> ClickHouse pour GeoCube"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+authors = [{ name = "Equipe GeoCube" }]
+license = { text = "Proprietary" }
+
+dependencies = [
+    "streamlit>=1.38,<2.0",
+    "psycopg[binary,pool]>=3.2,<4.0",
+    "SQLAlchemy>=2.0,<3.0",
+    "clickhouse-connect>=0.8,<1.0",
+    "pyarrow>=17.0,<18.0",
+    "pandas>=2.2,<3.0",
+    "shapely>=2.0,<3.0",
+    "structlog>=24.1,<25.0",
+    "python-dotenv>=1.0,<2.0",
+    "pydantic>=2.8,<3.0",
+    "pydantic-settings>=2.4,<3.0",
+    "tenacity>=9.0,<10.0",
+    "humanize>=4.10,<5.0",
+    "rich>=13.7,<14.0",
+]
+
+[project.optional-dependencies]
+geo = [
+    "geopandas>=1.0,<2.0",
+    "rasterio>=1.3,<2.0",
+    "fiona>=1.9,<2.0",
+]
+ssh = [
+    "sshtunnel>=0.4,<1.0",
+]
+dev = [
+    "pytest>=8.3,<9.0",
+    "pytest-cov>=5.0,<6.0",
+    "pytest-mock>=3.14,<4.0",
+    "ruff>=0.6,<1.0",
+    "mypy>=1.11,<2.0",
+]
+
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["config*", "core*", "ui*", "metadata*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "A", "C4", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"
