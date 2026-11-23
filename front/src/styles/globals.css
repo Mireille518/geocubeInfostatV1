@@ -1,0 +1,51 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: 248 250 252;        /* #F8FAFC */
+  --surface: 255 255 255;
+  --text: 15 23 42;         /* slate-900 */
+  --muted: 100 116 139;     /* slate-500 */
+  --border: 226 232 240;    /* slate-200 */
+}
+
+:root[data-theme="dark"] {
+  --bg: 11 18 32;
+  --surface: 17 25 40;
+  --text: 241 245 249;
+  --muted: 148 163 184;
+  --border: 30 41 59;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background-color: rgb(var(--bg));
+    color: rgb(var(--text));
+    font-feature-settings: "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  *:focus-visible {
+    outline: 2px solid theme("colors.brand.500");
+    outline-offset: 2px;
+    border-radius: 0.25rem;
+  }
+
+  ::selection {
+    background-color: theme("colors.brand.100");
+    color: theme("colors.brand.900");
+  }
+}
+
+@layer components {
+  .text-numeric {
+    font-variant-numeric: tabular-nums;
+  }
+}
