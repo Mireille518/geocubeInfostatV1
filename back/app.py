@@ -24,11 +24,12 @@ def main() -> None:
         initial_sidebar_state="expanded",
     )
 
-    from ui import connexions, dashboard
+    from ui import connexions, dashboard, explorateur
 
     pages = [
         st.Page(dashboard.render, title="Tableau de bord", icon="📊", default=True),
         st.Page(connexions.render, title="Connexions", icon="🔌"),
+        st.Page(explorateur.render, title="Explorateur", icon="🗂️"),
     ]
     nav = st.navigation(pages)
     nav.run()
