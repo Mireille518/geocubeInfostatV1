@@ -26,10 +26,30 @@ def main() -> None:
 
     from ui import connexions, dashboard, explorateur
 
+    # IMPORTANT : chaque st.Page a besoin d'un url_path unique.
+    # Sans ce parametre, Streamlit utilise le __name__ de la callable
+    # (toutes nos pages exposent `render`), ce qui genere un conflit
+    # "Two pages resolve to the URL pathname /render".
     pages = [
-        st.Page(dashboard.render, title="Tableau de bord", icon="📊", default=True),
-        st.Page(connexions.render, title="Connexions", icon="🔌"),
-        st.Page(explorateur.render, title="Explorateur", icon="🗂️"),
+        st.Page(
+            dashboard.render,
+            title="Tableau de bord",
+            icon="📊",
+            url_path="dashboard",
+            default=True,
+        ),
+        st.Page(
+            connexions.render,
+            title="Connexions",
+            icon="🔌",
+            url_path="connexions",
+        ),
+        st.Page(
+            explorateur.render,
+            title="Explorateur",
+            icon="🗂️",
+            url_path="explorateur",
+        ),
     ]
     nav = st.navigation(pages)
     nav.run()
