@@ -14,6 +14,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+# IMPORTANT : chaque sous-classe BaseSettings doit declarer env_file,
+# sinon elle ignore .env et retombe sur les defauts. pydantic-settings
+# ne propage pas env_file de la classe parent aux sous-modeles instancies
+# par default_factory.
+_ENV_FILE = PROJECT_ROOT / ".env"
+_ENV_ENCODING = "utf-8"
+
 
 class AppEnv(str, Enum):
     dev = "dev"
@@ -29,7 +36,12 @@ class ClickHouseMode(str, Enum):
 class PostgresSettings(BaseSettings):
     """Connexion a la base source GeoCube (PostgreSQL/PostGIS)."""
 
-    model_config = SettingsConfigDict(env_prefix="PG_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=_ENV_FILE,
+        env_file_encoding=_ENV_ENCODING,
+        env_prefix="PG_",
+        extra="ignore",
+    )
 
     host: str = ""
     port: int = 5432
@@ -56,7 +68,12 @@ class PostgresSettings(BaseSettings):
 class SshTunnelSettings(BaseSettings):
     """Tunnel SSH optionnel vers la base source."""
 
-    model_config = SettingsConfigDict(env_prefix="SSH_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=_ENV_FILE,
+        env_file_encoding=_ENV_ENCODING,
+        env_prefix="SSH_",
+        extra="ignore",
+    )
 
     tunnel_enabled: bool = Field(default=False, alias="SSH_TUNNEL_ENABLED")
     host: str = ""
@@ -69,7 +86,12 @@ class SshTunnelSettings(BaseSettings):
 class ClickHouseSettings(BaseSettings):
     """Connexion a la base cible ClickHouse."""
 
-    model_config = SettingsConfigDict(env_prefix="CH_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=_ENV_FILE,
+        env_file_encoding=_ENV_ENCODING,
+        env_prefix="CH_",
+        extra="ignore",
+    )
 
     mode: ClickHouseMode = ClickHouseMode.dryrun
     host: str = "localhost"
@@ -88,7 +110,11 @@ class ClickHouseSettings(BaseSettings):
 class MigrationSettings(BaseSettings):
     """Parametres du moteur de migration (lots, retries, etat)."""
 
-    model_config = SettingsConfigDict(extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=_ENV_FILE,
+        env_file_encoding=_ENV_ENCODING,
+        extra="ignore",
+    )
 
     batch_size_default: int = Field(default=100_000, alias="BATCH_SIZE_DEFAULT")
     batch_size_geo: int = Field(default=25_000, alias="BATCH_SIZE_GEO")
