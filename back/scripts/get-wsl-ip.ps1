@@ -39,11 +39,12 @@ if (-not $ip) {
 Write-Host "IP WSL2 : $ip" -ForegroundColor Green
 
 if ($UpdateEnv) {
-    $EnvPath = (Resolve-Path $EnvPath -ErrorAction SilentlyContinue)?.Path
-    if (-not $EnvPath -or -not (Test-Path $EnvPath)) {
+    $resolved = Resolve-Path $EnvPath -ErrorAction SilentlyContinue
+    if (-not $resolved -or -not (Test-Path $resolved.Path)) {
         Write-Host "Fichier .env introuvable, rien a mettre a jour." -ForegroundColor Yellow
         exit 0
     }
+    $EnvPath = $resolved.Path
     $content = Get-Content $EnvPath -Raw
     if ($content -match '(?m)^CH_HOST\s*=.*$') {
         $content = [regex]::Replace($content, '(?m)^CH_HOST\s*=.*$', "CH_HOST=$ip")

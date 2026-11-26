@@ -24,7 +24,7 @@ def main() -> None:
         initial_sidebar_state="expanded",
     )
 
-    from ui import connexions, dashboard, explorateur
+    from ui import connexions, dashboard, explorateur, migration
 
     # IMPORTANT : chaque st.Page a besoin d'un url_path unique.
     # Sans ce parametre, Streamlit utilise le __name__ de la callable
@@ -49,6 +49,12 @@ def main() -> None:
             title="Explorateur",
             icon="🗂️",
             url_path="explorateur",
+        ),
+        st.Page(
+            migration.render,
+            title="Migration",
+            icon="🚚",
+            url_path="migration",
         ),
     ]
     nav = st.navigation(pages)
