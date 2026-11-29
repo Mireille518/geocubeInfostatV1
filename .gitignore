@@ -1,0 +1,18 @@
+# Secrets locaux ne devant JAMAIS etre commites
+jetongeocube.txt
+.env
+.env.local
+*.pem
+*.key
+
+# Caches IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Dossiers specifiques (back/front ont deja leurs propres .gitignore)
+# Ce fichier agit uniquement comme filet de securite a la racine.
