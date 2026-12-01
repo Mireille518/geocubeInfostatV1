@@ -3,6 +3,9 @@
 .env.local
 *.pem
 *.key
+# Streamlit : secrets OIDC, cookie_secret, client_secret, etc.
+.streamlit/secrets.toml
+.streamlit/*.toml.local
 
 # ----- Python -----
 __pycache__/

@@ -20,7 +20,7 @@ import pandas as pd
 import streamlit as st
 
 from config.logging import get_logger
-from config.settings import ClickHouseMode, PostgresSettings, settings
+from config.settings import ClickHouseMode, PostgresSettings, is_demo_mode, settings
 from core.clickhouse_connector import make_client
 from core.migration_manager import (
     HARD_MAX_ROWS,
@@ -215,8 +215,21 @@ def _tab_new_migration() -> None:
             "CH_MODE=http dans .env et relancez."
         )
 
-    # Lancement
-    if st.button("Lancer la migration", type="primary"):
+    # Lancement : desactive en mode demo pour empecher toute ecriture.
+    demo = is_demo_mode()
+    if demo:
+        st.info(
+            "Le lancement de migration est desactive sur la plateforme de "
+            "demonstration. Les connexions reelles ne sont pas joignables "
+            "depuis ici.",
+            icon=":material/lock:",
+        )
+    if st.button(
+        "Lancer la migration",
+        type="primary",
+        disabled=demo,
+        help=("Desactive en mode demo." if demo else None),
+    ):
         plan = MigrationPlan(
             pg_schema=schema,
             pg_table=choice,

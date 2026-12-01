@@ -4,6 +4,9 @@ jetongeocube.txt
 .env.local
 *.pem
 *.key
+# Streamlit : secrets OIDC, cookie_secret, client_secret, etc.
+**/.streamlit/secrets.toml
+**/.streamlit/*.toml.local
 
 # Caches IDE / OS
 .vscode/

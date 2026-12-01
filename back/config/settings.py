@@ -153,6 +153,14 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     log_dir: Path = Field(default=PROJECT_ROOT / "logs", alias="LOG_DIR")
 
+    # Mode demonstration : active automatiquement sur Streamlit Community Cloud
+    # (ou toute plateforme qui ne peut joindre ni PG Tailscale ni CH WSL2).
+    # - Affiche un bandeau explicatif dans l'UI
+    # - Desactive le bouton "Lancer la migration" (aucune ecriture possible)
+    # - Les tests de connexion restent affiches mais echoueront reseau : c'est
+    #   voulu, cela montre a l'utilisateur ou passent les flux reels.
+    demo_mode: bool = Field(default=False, alias="DEMO_MODE")
+
     postgres: PostgresSettings = Field(default_factory=PostgresSettings)
     ssh: SshTunnelSettings = Field(default_factory=SshTunnelSettings)
     clickhouse: ClickHouseSettings = Field(default_factory=ClickHouseSettings)
@@ -166,3 +174,25 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def is_demo_mode() -> bool:
+    """Retourne True si le mode demo est actif.
+
+    Deux sources possibles, dans l'ordre :
+      1. `st.secrets["app"]["demo_mode"]` (Streamlit Community Cloud ou autre
+         plateforme qui remplit `.streamlit/secrets.toml`)
+      2. variable d'env `DEMO_MODE` chargee par pydantic-settings depuis `.env`
+
+    En local, on peut aussi forcer via `DEMO_MODE=true` dans `.env`.
+    """
+    # Source 1 : st.secrets (si streamlit est importe et configure)
+    try:
+        import streamlit as st  # import lazy pour que la lib soit utilisable hors Streamlit
+        from_secrets = st.secrets.get("app", {}).get("demo_mode")
+        if from_secrets is not None:
+            return bool(from_secrets)
+    except Exception:
+        pass
+    # Source 2 : env / .env
+    return settings.demo_mode

@@ -150,6 +150,9 @@ class SchemaAnalyzer:
         if self._postgis_installed is None:
             self.check_extensions()
 
+        # NB : les infos geometrie / raster sont enrichies apres coup via
+        # deux requetes dediees (geometry_columns / raster_columns) plus bas
+        # dans cette methode, pas depuis cette CTE.
         query = """
             WITH pk AS (
                 SELECT n.nspname AS schema_name, c.relname AS table_name
@@ -157,16 +160,6 @@ class SchemaAnalyzer:
                 JOIN pg_namespace n ON n.oid = c.relnamespace
                 JOIN pg_index i ON i.indrelid = c.oid
                 WHERE i.indisprimary AND n.nspname = %(schema)s
-            ),
-            geom AS (
-                SELECT f_table_schema AS schema_name, f_table_name AS table_name
-                FROM pg_catalog.pg_class g_c
-                JOIN pg_catalog.pg_namespace g_n ON g_n.oid = g_c.relnamespace
-                JOIN LATERAL (
-                    SELECT 1 FROM information_schema.views
-                    WHERE table_schema='public' AND table_name='geometry_columns'
-                ) ON TRUE
-                WHERE FALSE  -- placeholder, remplace ci-dessous si PostGIS present
             )
             SELECT
                 n.nspname AS schema_name,

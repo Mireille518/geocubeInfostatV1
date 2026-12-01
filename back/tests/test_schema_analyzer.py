@@ -64,3 +64,39 @@ def test_list_schemas_still_excludes_pg_prefixed():
     assert "NOT LIKE" in body and "pg" in body, (
         "L'exclusion des schemas internes pg_* doit rester en place."
     )
+
+
+def test_list_tables_has_no_join_lateral_without_alias():
+    """La requete list_tables ne doit pas contenir un `JOIN LATERAL (...)` sans alias.
+
+    Historiquement, une CTE `geom` embarquait un `JOIN LATERAL (...) ON TRUE`
+    sans alias, declenchant l'erreur PG :
+      la sous-requete du FROM doit avoir un alias
+    La CTE etait de plus du code mort (WHERE FALSE, jamais SELECTED), les
+    informations geometrie sont fournies par geometry_columns en aval.
+    """
+    body = _query_body(SchemaAnalyzer.list_tables)
+    assert body, "Impossible de localiser la requete dans list_tables"
+    assert "JOIN LATERAL" not in body, (
+        "Regression : JOIN LATERAL reintroduit dans list_tables. "
+        "Si une sous-requete est necessaire, lui donner un alias explicite "
+        "(ex. ') sub ON TRUE')."
+    )
+    # Garde-fou : la CTE `pk` (utile) doit rester
+    assert "WITH pk AS" in body
+
+
+def test_list_tables_keeps_core_columns():
+    """La SELECT finale doit continuer a exposer les colonnes utilisees par TableInfo."""
+    body = _query_body(SchemaAnalyzer.list_tables)
+    for col in (
+        "schema_name",
+        "table_name",
+        "kind",
+        "estimated_rows",
+        "total_size_bytes",
+        "table_size_bytes",
+        "has_pk",
+        "comment",
+    ):
+        assert col in body, f"Colonne manquante dans list_tables : {col}"
