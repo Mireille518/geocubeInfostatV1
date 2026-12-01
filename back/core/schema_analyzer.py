@@ -93,7 +93,10 @@ class TableDetails:
 class SchemaAnalyzer:
     """Interroge PostgreSQL pour decrire bases, schemas et tables."""
 
-    _SYSTEM_SCHEMAS = ("pg_catalog", "information_schema")
+    # Doit etre une LISTE pour que psycopg3 l'adapte en array PG (text[]).
+    # Un tuple serait vu comme un record composite (ROW(...)), incompatible
+    # avec ANY(%s). Garde cette propriete en tete si tu ajoutes des entrees.
+    _SYSTEM_SCHEMAS: list[str] = ["pg_catalog", "information_schema"]
 
     def __init__(self, connector: PostgresConnector) -> None:
         self._connector = connector
@@ -103,11 +106,15 @@ class SchemaAnalyzer:
     # ---------- introspection racine ----------
 
     def list_schemas(self) -> list[str]:
-        """Retourne les schemas utilisateur ordonnes alphabetiquement."""
+        """Retourne les schemas utilisateur ordonnes alphabetiquement.
+
+        Note : psycopg3 ne fait pas l'expansion `IN %s` comme psycopg2.
+        On utilise `<> ALL(%s)` avec un array PG (passe comme list Python).
+        """
         query = """
             SELECT nspname
             FROM pg_catalog.pg_namespace
-            WHERE nspname NOT IN %s AND nspname NOT LIKE 'pg\\_%%' ESCAPE '\\'
+            WHERE nspname <> ALL(%s) AND nspname NOT LIKE 'pg\\_%%' ESCAPE '\\'
             ORDER BY nspname
         """
         with self._connector.connect() as conn, conn.cursor() as cur:
