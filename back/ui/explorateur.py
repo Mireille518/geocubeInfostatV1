@@ -14,6 +14,7 @@ from config.settings import PostgresSettings, settings
 from core.postgres_connector import PostgresConnector
 from core.schema_analyzer import SchemaAnalyzer, TableDetails, TableInfo
 from core.type_mapper import ChTypeMapping, generate_create_table_ddl, map_column
+from ui._assets import page_header
 
 logger = get_logger(__name__)
 
@@ -222,7 +223,7 @@ def _render_indexes_and_fks(details: TableDetails) -> None:
 
 
 def render() -> None:
-    st.title("Explorateur GeoCube")
+    page_header("explorateur.png", "Explorateur GeoCube", alt="Icone explorateur de schemas")
     st.caption(
         "Parcourez les schemas et tables accessibles. Les volumes sont des estimations "
         "(pg_class.reltuples) : aucun COUNT(*) exhaustif n'est execute."

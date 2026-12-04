@@ -31,6 +31,7 @@ from core.postgres_connector import PostgresConnector
 from core.schema_analyzer import SchemaAnalyzer
 from core.validator import MigrationValidator
 from metadata.migration_state import MigrationStateStore
+from ui._assets import page_header
 
 logger = get_logger(__name__)
 
@@ -53,7 +54,7 @@ def _build_components():
 # ----- rendu -----
 
 def render() -> None:
-    st.title("Migration POC")
+    page_header("migration.png", "Migration POC", alt="Icone migration de donnees")
     st.caption(
         "Transfert controle d'une table PostgreSQL vers ClickHouse, par lots, "
         "avec reprise automatique et validation. Geometries et rasters sont "

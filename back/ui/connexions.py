@@ -12,6 +12,7 @@ from config.logging import get_logger
 from config.settings import ClickHouseMode, ClickHouseSettings, PostgresSettings, settings
 from core.clickhouse_connector import make_client
 from core.postgres_connector import PostgresConnector
+from ui._assets import page_header
 
 logger = get_logger(__name__)
 
@@ -150,7 +151,7 @@ def _run_ch_test(cfg: ClickHouseSettings) -> None:
 
 
 def render() -> None:
-    st.title("Connexions aux bases de donnees")
+    page_header("connexion.png", "Connexions aux bases de donnees", alt="Icone connexions aux bases")
     st.caption(
         "Configurer et tester la source PostgreSQL/PostGIS (GeoCube) et "
         "la cible ClickHouse. Les mots de passe ne sont jamais logges."

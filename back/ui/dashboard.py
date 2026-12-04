@@ -4,10 +4,11 @@ from __future__ import annotations
 import streamlit as st
 
 from config.settings import settings
+from ui._assets import page_header
 
 
 def render() -> None:
-    st.title("Tableau de bord GeoCube")
+    page_header("tableaudebord.png", "Tableau de bord GeoCube", alt="Icone tableau de bord")
     st.caption(
         "Vue d'ensemble de l'activite de migration. "
         "Les indicateurs seront alimentes a partir de la phase 5."
