@@ -293,6 +293,65 @@ class JSONLImporter(FileImporter):
                 )
 
 
+# ---------- Excel .xlsx / .xls ----------
+
+class ExcelImporter(FileImporter):
+    """Lit un classeur Excel (une seule feuille).
+
+    - .xlsx : engine 'openpyxl' (pur Python, OK sur SCC)
+    - .xls  : engine 'xlrd' avec xlrd<2.0 (xlrd>=2.0 a retire le support .xls)
+
+    Pas de vrai streaming cote pandas pour Excel : on charge la feuille en RAM
+    puis on decoupe en chunks. Limite documentee : ~500 Mo RAM pour un classeur
+    Excel de ~50-100 Mo. Pour de plus gros volumes, demander une conversion CSV.
+    """
+
+    def __init__(
+        self,
+        source: bytes | Path | io.BufferedIOBase,
+        filename: str,
+        engine: str = "openpyxl",
+        sheet_name: str | int = 0,
+    ) -> None:
+        super().__init__(source, filename)
+        self._engine = engine
+        self._sheet_name = sheet_name
+
+    def format_name(self) -> SupportedFormat:
+        return "xlsx" if self._engine == "openpyxl" else "xls"
+
+    def list_sheets(self) -> list[str]:
+        """Retourne la liste des feuilles pour que l'UI permette le choix."""
+        with self._as_stream() as stream:
+            # ExcelFile avec le bon engine
+            xl = pd.ExcelFile(stream, engine=self._engine)
+            return list(xl.sheet_names)
+
+    def _load_all(self) -> pd.DataFrame:
+        with self._as_stream() as stream:
+            return pd.read_excel(stream, sheet_name=self._sheet_name, engine=self._engine)
+
+    def preview(self, n_rows: int = 100) -> pd.DataFrame:
+        with self._as_stream() as stream:
+            return pd.read_excel(
+                stream, sheet_name=self._sheet_name, engine=self._engine,
+                nrows=n_rows,
+            )
+
+    def iter_chunks(self, chunk_size: int) -> Iterator[ImportChunk]:
+        if chunk_size <= 0:
+            raise ValueError("chunk_size doit etre > 0")
+        df = self._load_all()
+        total_bytes = int(df.memory_usage(deep=True).sum())
+        for i, start in enumerate(range(0, len(df), chunk_size)):
+            chunk = df.iloc[start:start + chunk_size].reset_index(drop=True)
+            yield ImportChunk(
+                index=i, rows=chunk,
+                bytes_read=min(total_bytes,
+                               (start + len(chunk)) * (total_bytes // max(1, len(df)) + 1)),
+            )
+
+
 # ---------- factory ----------
 
 def make_importer(
@@ -313,10 +372,10 @@ def make_importer(
         return JSONLImporter(source, filename, **kwargs)
     if lower.endswith(".json"):
         return JSONImporter(source, filename, **kwargs)
-    if lower.endswith(".xlsx") or lower.endswith(".xls"):
-        raise NotImplementedError(
-            "Format Excel disponible en Phase C. Utilisez CSV/JSONL pour l'instant."
-        )
+    if lower.endswith(".xlsx"):
+        return ExcelImporter(source, filename, engine="openpyxl", **kwargs)
+    if lower.endswith(".xls"):
+        return ExcelImporter(source, filename, engine="xlrd", **kwargs)
     if lower.endswith(".parquet"):
         raise NotImplementedError(
             "Parquet non supporte : pas de wheel pyarrow Python 3.14 sur SCC. "

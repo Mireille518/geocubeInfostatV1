@@ -153,14 +153,70 @@ def test_make_importer_dispatch(name: str, cls_name: str):
     assert type(imp).__name__ == cls_name
 
 
-def test_make_importer_raises_on_xlsx():
-    with pytest.raises(NotImplementedError, match="Excel"):
-        make_importer("x.xlsx", b"")
+def test_make_importer_dispatches_xlsx_and_xls():
+    """Depuis Phase C, xlsx / xls dispatchent sur ExcelImporter."""
+    from core.file_importer import ExcelImporter
+    imp_xlsx = make_importer("x.xlsx", b"")
+    imp_xls = make_importer("x.xls", b"")
+    assert isinstance(imp_xlsx, ExcelImporter)
+    assert isinstance(imp_xls, ExcelImporter)
+    assert imp_xlsx.format_name() == "xlsx"
+    assert imp_xls.format_name() == "xls"
 
 
 def test_make_importer_raises_on_parquet():
     with pytest.raises(NotImplementedError, match="Parquet"):
         make_importer("x.parquet", b"")
+
+
+# ---------- Excel ----------
+
+def _build_xlsx(tmp_path: Path, sheet_name: str = "Sheet1") -> Path:
+    """Genere un xlsx reel via openpyxl."""
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = sheet_name
+    ws.append(["id", "nom", "valeur"])
+    for i in range(1, 51):
+        ws.append([i, f"n{i}", i * 1.5])
+    p = tmp_path / "test.xlsx"
+    wb.save(p)
+    return p
+
+
+def test_excel_importer_preview_xlsx(tmp_path: Path):
+    from core.file_importer import ExcelImporter
+    p = _build_xlsx(tmp_path)
+    imp = ExcelImporter(p, "test.xlsx", engine="openpyxl")
+    df = imp.preview(n_rows=10)
+    assert len(df) == 10
+    assert list(df.columns) == ["id", "nom", "valeur"]
+
+
+def test_excel_importer_chunking(tmp_path: Path):
+    from core.file_importer import ExcelImporter
+    p = _build_xlsx(tmp_path)
+    imp = ExcelImporter(p, "test.xlsx", engine="openpyxl")
+    chunks = list(imp.iter_chunks(chunk_size=20))
+    assert len(chunks) == 3  # 20 + 20 + 10
+    assert sum(len(c.rows) for c in chunks) == 50
+
+
+def test_excel_importer_list_sheets(tmp_path: Path):
+    from core.file_importer import ExcelImporter
+    p = _build_xlsx(tmp_path, sheet_name="Donnees")
+    imp = ExcelImporter(p, "test.xlsx", engine="openpyxl")
+    assert imp.list_sheets() == ["Donnees"]
+
+
+def test_excel_importer_file_meta(tmp_path: Path):
+    from core.file_importer import ExcelImporter
+    p = _build_xlsx(tmp_path)
+    meta = ExcelImporter(p, "test.xlsx", engine="openpyxl").file_meta()
+    assert meta.format == "xlsx"
+    assert meta.bytes_total > 0
+    assert len(meta.sha256_prefix) == 64
 
 
 def test_make_importer_unknown_format():
