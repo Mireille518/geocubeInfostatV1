@@ -61,10 +61,53 @@ def _pg_signature(cfg: PostgresSettings) -> str:
     return f"{cfg.host}:{cfg.port}/{cfg.database}?u={cfg.user}"
 
 
-def _render_table_list(tables: list[TableInfo]) -> None:
+def _render_table_list(tables: list[TableInfo], schema: str) -> list[TableInfo]:
+    """Affiche la liste des tables avec recherche + filtre taille + export CSV.
+
+    Retourne la liste filtree (utile pour la selection "Explorer une table" en aval).
+    """
     if not tables:
         st.info("Aucune table dans ce schema.")
-        return
+        return []
+
+    # Controles de filtrage (persistent entre reruns via session_state keys).
+    ctrl_cols = st.columns([3, 2, 2])
+    search = ctrl_cols[0].text_input(
+        "Rechercher",
+        value="",
+        key=f"explorer_search_{schema}",
+        placeholder="Nom de table ou de colonne ...",
+        help="Filtre sur le nom de la table. Insensible a la casse.",
+    )
+    size_label = ctrl_cols[1].selectbox(
+        "Taille minimale",
+        options=["aucun filtre", "> 1 MiB", "> 100 MiB", "> 1 GiB", "> 10 GiB"],
+        index=0,
+        key=f"explorer_size_{schema}",
+    )
+    pk_only = ctrl_cols[2].toggle(
+        "PK requise",
+        value=False,
+        key=f"explorer_pk_{schema}",
+        help="N'afficher que les tables avec cle primaire.",
+    )
+
+    size_floor = {
+        "aucun filtre": 0,
+        "> 1 MiB": 1 * 1024 ** 2,
+        "> 100 MiB": 100 * 1024 ** 2,
+        "> 1 GiB": 1 * 1024 ** 3,
+        "> 10 GiB": 10 * 1024 ** 3,
+    }[size_label]
+
+    needle = search.strip().lower()
+    filtered = [
+        t for t in tables
+        if (not needle or needle in t.name.lower())
+        and (t.total_size_bytes or 0) >= size_floor
+        and (not pk_only or t.has_primary_key)
+    ]
+    st.caption(f"{len(filtered)} / {len(tables)} tables affichees")
 
     rows = [
         {
@@ -72,22 +115,36 @@ def _render_table_list(tables: list[TableInfo]) -> None:
             "Type": _KIND_LABELS.get(t.kind, t.kind),
             "Lignes (est.)": t.estimated_rows,
             "Taille totale": humanize.naturalsize(t.total_size_bytes or 0, binary=True),
+            "Octets": t.total_size_bytes or 0,
             "PK": "oui" if t.has_primary_key else "non",
             "Geom": "oui" if t.has_geometry else "",
             "Raster": "oui" if t.has_raster else "",
             "Commentaire": t.comment or "",
         }
-        for t in tables
+        for t in filtered
     ]
     df = pd.DataFrame(rows)
-    st.dataframe(
-        df,
-        hide_index=True,
-        use_container_width=True,
-        column_config={
-            "Lignes (est.)": st.column_config.NumberColumn(format="%d"),
-        },
-    )
+    if df.empty:
+        st.warning("Aucune table ne correspond aux filtres.")
+    else:
+        display_df = df.drop(columns=["Octets"])
+        st.dataframe(
+            display_df,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Lignes (est.)": st.column_config.NumberColumn(format="%d"),
+            },
+        )
+        # Export CSV des metadonnees (sans contenu de donnees, aucun risque).
+        st.download_button(
+            label=":material/download: Exporter les metadonnees (CSV)",
+            data=df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig"),
+            file_name=f"geocube_{schema}_tables.csv",
+            mime="text/csv",
+            key=f"explorer_export_{schema}",
+        )
+    return filtered
 
 
 def _render_column_mapping(details: TableDetails) -> list[ChTypeMapping]:
@@ -113,7 +170,7 @@ def _render_column_mapping(details: TableDetails) -> list[ChTypeMapping]:
         r["Ordre"] = i
 
     df = pd.DataFrame(rows)
-    st.dataframe(df, hide_index=True, use_container_width=True)
+    st.dataframe(df, hide_index=True, width="stretch")
     return mappings
 
 
@@ -136,7 +193,7 @@ def _render_sample(details: TableDetails) -> None:
             st.info("La table est vide.")
             return
         df = pd.DataFrame(rows)
-        st.dataframe(df, hide_index=True, use_container_width=True)
+        st.dataframe(df, hide_index=True, width="stretch")
 
 
 def _render_ddl(details: TableDetails, mappings: list[ChTypeMapping]) -> None:
@@ -172,7 +229,7 @@ def _render_geometry_and_raster(details: TableDetails) -> None:
                 ]
             ),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
     if details.raster_columns:
         st.markdown("**Colonnes raster** — ces donnees ne seront pas migrees en ClickHouse.")
@@ -190,7 +247,7 @@ def _render_geometry_and_raster(details: TableDetails) -> None:
                 ]
             ),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
         st.info(
             "Strategie recommandee : export GeoTIFF sur disque + table ClickHouse "
@@ -214,7 +271,7 @@ def _render_indexes_and_fks(details: TableDetails) -> None:
                     ]
                 ),
                 hide_index=True,
-                use_container_width=True,
+                width="stretch",
             )
     if details.foreign_keys:
         with st.expander(f"Cles etrangeres ({len(details.foreign_keys)})", expanded=False):
@@ -272,7 +329,7 @@ def render() -> None:
             return
 
     st.subheader(f"Tables du schema « {schema} » ({len(tables)})")
-    _render_table_list(tables)
+    _render_table_list(tables, schema)
 
     if not tables:
         return

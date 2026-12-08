@@ -207,7 +207,7 @@ def _tab_new_migration() -> None:
             [{"colonne": m.column, "PG": m.pg_type, "CH": m.ch_type,
               "revue": "oui" if m.needs_review else ""} for m in mappings]
         )
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width="stretch", hide_index=True)
 
     if ch_cfg.mode == ClickHouseMode.dryrun:
         st.info(
@@ -324,7 +324,7 @@ def _tab_history() -> None:
         }
         for r in records
     ])
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.dataframe(df, width="stretch", hide_index=True)
 
     ids = [r.id for r in records]
     selected = st.selectbox("Details d'une migration", ids, format_func=lambda x: f"#{x}")
@@ -340,7 +340,7 @@ def _tab_history() -> None:
     if batches:
         df_b = pd.DataFrame(batches)
         st.caption(f"Derniers lots ({len(batches)})")
-        st.dataframe(df_b, use_container_width=True, hide_index=True)
+        st.dataframe(df_b, width="stretch", hide_index=True)
 
 
 # ----- Tab 3 : validation -----
@@ -412,17 +412,46 @@ def _tab_validation() -> None:
                         "ok": s.ok,
                     } for s in report.stats
                 ]),
-                use_container_width=True, hide_index=True,
+                width="stretch", hide_index=True,
             )
 
         if report.sample_diffs:
             st.error(f"{len(report.sample_diffs)} divergences dans l'echantillon :")
             st.dataframe(
                 pd.DataFrame([asdict(d) for d in report.sample_diffs]),
-                use_container_width=True, hide_index=True,
+                width="stretch", hide_index=True,
             )
         else:
             st.success("Echantillon : aucune divergence detectee." if sample_keys else "")
+
+        # Telechargement du rapport de validation en CSV (toujours propose).
+        report_rows = [
+            {"section": "portee", "key": "clause", "value": report.pg_scope_sql},
+            {"section": "count", "key": "pg", "value": report.count.pg_count},
+            {"section": "count", "key": "ch", "value": report.count.ch_count},
+            {"section": "count", "key": "egal", "value": report.count.ok},
+        ]
+        for s in report.stats:
+            for k, v in (("min_pg", s.pg_min), ("min_ch", s.ch_min),
+                         ("max_pg", s.pg_max), ("max_ch", s.ch_max),
+                         ("sum_pg", s.pg_sum), ("sum_ch", s.ch_sum),
+                         ("ok", s.ok)):
+                report_rows.append({"section": f"stat.{s.column}", "key": k, "value": v})
+        for d in report.sample_diffs:
+            report_rows.append({
+                "section": "sample_diff", "key": f"{d.key}.{d.column}",
+                "value": f"pg={d.pg_value} ch={d.ch_value}",
+            })
+        csv_bytes = pd.DataFrame(report_rows).to_csv(
+            index=False, encoding="utf-8-sig",
+        ).encode("utf-8-sig")
+        st.download_button(
+            label=":material/download: Telecharger le rapport (CSV)",
+            data=csv_bytes,
+            file_name=f"geocube_validation_{rec.pg_schema}_{rec.pg_table}.csv",
+            mime="text/csv",
+            key="validation_export",
+        )
 
 
 def _pick_sample_keys(pg: PostgresConnector, rec, n: int) -> list:

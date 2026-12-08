@@ -11,6 +11,7 @@ import streamlit as st
 from config.logging import get_logger
 from config.settings import ClickHouseMode, ClickHouseSettings, PostgresSettings, settings
 from core.clickhouse_connector import make_client
+from core.diagnostics import classify
 from core.postgres_connector import PostgresConnector
 from ui._assets import page_header
 
@@ -80,8 +81,16 @@ def _run_pg_test(cfg: PostgresSettings) -> None:
             postgis=status.has_postgis,
         )
     else:
-        st.error(status.message)
-        logger.warning("pg_test_ko", host=cfg.host, port=cfg.port, database=cfg.database)
+        diag = classify(status.message)
+        st.error(f"{diag.user_message} (categorie : {diag.category.value})")
+        st.caption(f":material/lightbulb: {diag.hint}")
+        with st.expander("Message technique", expanded=False):
+            st.code(diag.technical)
+        logger.warning(
+            "pg_test_ko",
+            host=cfg.host, port=cfg.port, database=cfg.database,
+            category=diag.category.value,
+        )
 
 
 def _ch_form() -> None:
@@ -146,8 +155,15 @@ def _run_ch_test(cfg: ClickHouseSettings) -> None:
             st.write("Bases :", ", ".join(status.databases))
         logger.info("ch_test_ok", mode=status.mode, host=cfg.host, port=cfg.port)
     else:
-        st.error(status.message)
-        logger.warning("ch_test_ko", host=cfg.host, port=cfg.port)
+        diag = classify(status.message)
+        st.error(f"{diag.user_message} (categorie : {diag.category.value})")
+        st.caption(f":material/lightbulb: {diag.hint}")
+        with st.expander("Message technique", expanded=False):
+            st.code(diag.technical)
+        logger.warning(
+            "ch_test_ko", host=cfg.host, port=cfg.port,
+            category=diag.category.value,
+        )
 
 
 def render() -> None:
