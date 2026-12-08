@@ -114,7 +114,7 @@ def main() -> None:
     _enforce_auth()
     _demo_banner()
 
-    from ui import connexions, dashboard, explorateur, migration
+    from ui import connexions, dashboard, explorateur, import_files, migration, sync
 
     # IMPORTANT : chaque st.Page a besoin d'un url_path unique.
     # Sans ce parametre, Streamlit utilise le __name__ de la callable
@@ -145,6 +145,18 @@ def main() -> None:
             title="Migration",
             icon="🚚",
             url_path="migration",
+        ),
+        st.Page(
+            import_files.render,
+            title="Import fichiers",
+            icon=":material/upload_file:",
+            url_path="import",
+        ),
+        st.Page(
+            sync.render,
+            title="Surveillance",
+            icon=":material/sync:",
+            url_path="surveillance",
         ),
     ]
     nav = st.navigation(pages)
