@@ -96,6 +96,56 @@ class ClickHouseLoader:
         duration_ms = int((time.monotonic() - start) * 1000)
         return LoadResult(rows_inserted=len(rows), duration_ms=duration_ms)
 
+    def insert_from_dataframe(
+        self,
+        database: str,
+        table: str,
+        df: Any,  # pd.DataFrame (import lazy pour alleger loader.py)
+    ) -> LoadResult:
+        """Insere un DataFrame complet.
+
+        Utile pour l'import de fichiers (CSV, JSON, ...). Le DataFrame doit
+        deja tenir en RAM : l'appelant est responsable du chunking.
+        """
+        if df is None or len(df) == 0:
+            return LoadResult(rows_inserted=0, duration_ms=0)
+        start = time.monotonic()
+        if isinstance(self._client, HttpClient):
+            native = self._client._client_lazy()  # type: ignore[attr-defined]
+            native.insert_df(table=table, df=df, database=database)
+        else:
+            logger.info(
+                "clickhouse_dryrun_insert_df",
+                database=database, table=table,
+                rows=len(df), columns=list(df.columns),
+            )
+        return LoadResult(
+            rows_inserted=len(df),
+            duration_ms=int((time.monotonic() - start) * 1000),
+        )
+
+    def create_table_replacing(
+        self,
+        database: str,
+        table: str,
+        ch_columns: list[tuple[str, str]],
+        order_by: str,
+        version_column: str | None = None,
+    ) -> None:
+        """Cree une table ReplacingMergeTree (gere UPDATE via version)."""
+        cols_sql = ",\n    ".join(f"{_ident(name)} {ch_type}" for name, ch_type in ch_columns)
+        ver = f"({_ident(version_column)})" if version_column else ""
+        ddl = (
+            f"CREATE TABLE IF NOT EXISTS {_ident(database)}.{_ident(table)} (\n"
+            f"    {cols_sql}\n"
+            f") ENGINE = ReplacingMergeTree{ver} ORDER BY {_ident(order_by)}"
+        )
+        logger.info(
+            "clickhouse_create_table_replacing",
+            database=database, table=table, version_column=version_column,
+        )
+        self._exec(ddl)
+
     def _exec(self, query: str) -> None:
         if isinstance(self._client, HttpClient):
             native = self._client._client_lazy()  # type: ignore[attr-defined]
