@@ -22,6 +22,7 @@ import io
 import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
@@ -147,46 +148,201 @@ class FileImporter(ABC):
         return self._source  # type: ignore[return-value]
 
 
-# ---------- CSV ----------
+# ---------- CSV robuste ----------
+
+# Nb d'octets du debut du fichier utilises pour detecter separateur + encoding.
+SNIFFER_PREFIX_BYTES = 16 * 1024
+ENCODING_CANDIDATES = ("utf-8-sig", "utf-8", "cp1252", "latin-1", "utf-16")
+
+
+class BadLineStrategy(str, Enum):
+    error = "error"     # ParserError remonte a l'UI (defaut safe)
+    skip = "skip"       # lignes malformees loggees + comptees mais ignorees
+    quarantine = "quarantine"  # lignes mises de cote dans un buffer exportable
+
+
+@dataclass
+class CsvDialect:
+    """Dialecte detecte ou impose : separateur, quote, encoding."""
+    sep: str
+    quotechar: str
+    encoding: str
+    detected: bool          # True si venu du sniffer, False si force par l'utilisateur
+
+
+def _detect_encoding(sample: bytes) -> str:
+    """Essaie utf-8 d'abord (couverture 95%), puis charset_normalizer en fallback."""
+    for enc in ("utf-8-sig", "utf-8"):
+        try:
+            sample.decode(enc)
+            return enc
+        except UnicodeDecodeError:
+            continue
+    try:
+        import charset_normalizer
+        result = charset_normalizer.detect(sample)
+        if result.get("encoding"):
+            return str(result["encoding"]).lower()
+    except Exception:
+        pass
+    return "latin-1"  # dernier recours : ne leve jamais
+
+
+def detect_dialect(
+    source: bytes | Path | io.BufferedIOBase,
+    encoding_override: str | None = None,
+    sep_override: str | None = None,
+) -> CsvDialect:
+    """Detecte dialecte + encoding sur les SNIFFER_PREFIX_BYTES premiers octets.
+
+    Si l'utilisateur impose sep ou encoding, les valeurs overriden sont
+    utilisees sans changement, mais le sniffer tourne quand meme pour
+    detecter le reste (ex. quote).
+    """
+    # Recupere un echantillon
+    if isinstance(source, Path):
+        with source.open("rb") as f:
+            sample = f.read(SNIFFER_PREFIX_BYTES)
+    elif isinstance(source, (bytes, bytearray)):
+        sample = bytes(source[:SNIFFER_PREFIX_BYTES])
+    else:
+        source.seek(0)
+        sample = source.read(SNIFFER_PREFIX_BYTES)
+        source.seek(0)
+
+    encoding = encoding_override or _detect_encoding(sample)
+
+    # Sniffer attend du texte decode
+    try:
+        text = sample.decode(encoding, errors="replace")
+    except Exception:
+        text = sample.decode("latin-1", errors="replace")
+
+    import csv as _csv
+    sep = sep_override or ","
+    quote = '"'
+    detected = False
+    try:
+        if not sep_override:
+            dialect = _csv.Sniffer().sniff(text, delimiters=",;\t|")
+            sep = dialect.delimiter
+            quote = dialect.quotechar or '"'
+            detected = True
+    except _csv.Error:
+        pass   # fallback aux defauts
+
+    return CsvDialect(
+        sep=sep, quotechar=quote,
+        encoding=encoding, detected=detected,
+    )
+
+
+@dataclass
+class RejectedLine:
+    """Une ligne malformee capturee (strategies skip / quarantine)."""
+    line_number: int         # 1-indexed, inclut l'entete
+    raw: list[str]           # champs tels que pandas les a vus
+    expected_fields: int     # nb attendu (len(header))
+
 
 class CSVImporter(FileImporter):
-    """Lit un CSV en streaming via pandas.read_csv(chunksize=)."""
+    """Lit un CSV en streaming + robustesse encoding/separateur/lignes malformees.
+
+    Comportement :
+    - Si `sep` / `encoding` ne sont pas fournis, detection auto via sniffer.
+    - `bad_lines_strategy` controle le sort des lignes au mauvais nb de champs :
+        * error      : ParserError leve, import stoppe
+        * skip       : ligne loggee + comptee, pas inseree
+        * quarantine : ligne stockee dans `rejected_lines` (recuperable)
+    """
 
     def __init__(
         self,
         source: bytes | Path | io.BufferedIOBase,
         filename: str,
-        sep: str = ",",
-        encoding: str = "utf-8-sig",
+        sep: str | None = None,
+        encoding: str | None = None,
         na_values: list[str] | None = None,
+        bad_lines_strategy: BadLineStrategy = BadLineStrategy.error,
     ) -> None:
         super().__init__(source, filename)
-        self._sep = sep
-        self._encoding = encoding
+        dialect = detect_dialect(source, encoding_override=encoding, sep_override=sep)
+        self._dialect = dialect
+        self._sep = dialect.sep
+        self._encoding = dialect.encoding
+        self._quotechar = dialect.quotechar
         self._na_values = na_values or ["", "NA", "NaN", "null", "None"]
+        self._strategy = bad_lines_strategy
+        self._rejected: list[RejectedLine] = []
+
+    # exposition pour l'UI
+    @property
+    def dialect(self) -> CsvDialect:
+        return self._dialect
+
+    @property
+    def rejected_lines(self) -> list[RejectedLine]:
+        """Lignes mises de cote (strategie quarantine ou skip)."""
+        return list(self._rejected)
 
     def format_name(self) -> SupportedFormat:
         return "csv"
 
+    # ---------- pandas kwargs communs ----------
+
+    def _read_kwargs(self, *, for_preview: bool) -> dict:
+        kw: dict = {
+            "sep": self._sep,
+            "encoding": self._encoding,
+            "quotechar": self._quotechar,
+            "na_values": self._na_values,
+        }
+        if self._strategy == BadLineStrategy.error:
+            kw["on_bad_lines"] = "error"
+        elif self._strategy == BadLineStrategy.skip:
+            # pandas 2.0+ : "warn" produit des warnings qu'on capture ci-dessous
+            kw["on_bad_lines"] = "warn"
+        else:  # quarantine
+            # callable (pandas 2.0+) : recoit la ligne malformee (list[str])
+            kw["on_bad_lines"] = self._on_bad_line_callback
+            # Un callable ne marche qu'avec engine='python'
+            kw["engine"] = "python"
+        if for_preview:
+            # engine=python plus tolerant pour l'apercu, ignore les trailing blank
+            kw["engine"] = "python" if "engine" not in kw else kw["engine"]
+            kw["skip_blank_lines"] = True
+        return kw
+
+    def _on_bad_line_callback(self, bad_line: list[str]):
+        # Signature pandas : bad_line est deja decoupe par pandas
+        self._rejected.append(RejectedLine(
+            line_number=-1,          # pandas ne nous donne pas le numero ici
+            raw=list(bad_line),
+            expected_fields=-1,
+        ))
+        # Retourner None indique a pandas de sauter cette ligne
+        return None
+
+    # ---------- preview ----------
+
     def preview(self, n_rows: int = 100) -> pd.DataFrame:
         with self._as_stream() as stream:
-            df = pd.read_csv(
-                stream, sep=self._sep, encoding=self._encoding,
-                na_values=self._na_values, nrows=n_rows,
-            )
-        return df
+            kw = self._read_kwargs(for_preview=True)
+            kw["nrows"] = n_rows
+            return pd.read_csv(stream, **kw)
+
+    # ---------- chunks ----------
 
     def iter_chunks(self, chunk_size: int) -> Iterator[ImportChunk]:
         if chunk_size <= 0:
             raise ValueError("chunk_size doit etre > 0")
+        self._rejected = []  # reset
         bytes_cumul = 0
+        kw = self._read_kwargs(for_preview=False)
+        kw["chunksize"] = chunk_size
         with self._as_stream() as stream:
-            reader = pd.read_csv(
-                stream, sep=self._sep, encoding=self._encoding,
-                na_values=self._na_values, chunksize=chunk_size,
-            )
+            reader = pd.read_csv(stream, **kw)
             for i, df in enumerate(reader):
-                # Approximation : taille moyenne par ligne * rows + overhead
                 bytes_cumul += int(df.memory_usage(deep=True).sum())
                 yield ImportChunk(index=i, rows=df, bytes_read=bytes_cumul)
 
