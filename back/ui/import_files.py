@@ -24,7 +24,7 @@ from config.logging import get_logger
 from config.settings import is_demo_mode, settings
 from core.clickhouse_connector import make_client
 from core.file_importer import BadLineStrategy, CSVImporter, make_importer
-from core.loader import ClickHouseLoader
+from core.loader import ClickHouseLoader, infer_ch_schema
 from metadata.sync_state import RunStatus, SyncStateStore
 from ui._assets import page_header
 
@@ -188,11 +188,35 @@ def _tab_new_import() -> None:
         value=CHUNK_SIZE_DEFAULT, step=500,
         help="Nombre de lignes par INSERT ClickHouse. Plus eleve = plus rapide, plus de RAM.",
     )
-    create_mode = c4.selectbox(
-        "Si la table existe deja",
-        options=["Ajouter (append)", "Erreur (refuser l'import)"],
-        index=0,
+    create_auto = c4.toggle(
+        "Creer la table si elle n'existe pas",
+        value=True,
+        help="Infere les types CH a partir des dtypes pandas, puis "
+             "CREATE TABLE IF NOT EXISTS. Sinon, l'import echoue si la table "
+             "n'existe pas.",
     )
+
+    # --- Apercu DDL si create_auto active ---
+    if create_auto:
+        try:
+            preview_df = importer.preview(n_rows=500)
+            schema = infer_ch_schema(preview_df)
+        except Exception as exc:
+            schema = []
+            st.warning(f"Inference des types echouee : {exc}", icon=":material/warning:")
+        if schema:
+            with st.expander(
+                f"Apercu du schema ClickHouse propose ({len(schema)} colonnes)",
+                expanded=False,
+            ):
+                st.dataframe(
+                    pd.DataFrame(schema, columns=["Colonne (CH)", "Type ClickHouse"]),
+                    hide_index=True, width="stretch",
+                )
+                st.caption(
+                    "Les colonnes sont sanitisees (accents retires, espaces -> _) "
+                    "et toutes Nullable pour tolerer les valeurs manquantes."
+                )
 
     # --- Idempotence : avertissement si deja importe ---
     store = _store()
@@ -219,11 +243,44 @@ def _tab_new_import() -> None:
         _execute_import(
             importer, meta, chunk_size=int(chunk_size),
             ch_database=ch_database.strip(), ch_table=ch_table.strip(),
+            create_auto=create_auto,
         )
+
+
+# ---------- erreur typee ----------
+
+class _InfraError(Exception):
+    """Erreur d'infrastructure (table absente, auth, reseau).
+
+    Doit interrompre l'import immediatement sans compter les lignes comme
+    rejetees : la cause n'est pas la donnee mais l'infra.
+    """
+
+
+_INFRA_MARKERS = (
+    "unknown_table", "does not exist",       # UNKNOWN_TABLE
+    "connection refused", "connection reset",
+    "timeout", "timed out",
+    "authentication failed", "code: 516",
+    "unknown_database",
+    "no route to host",
+)
+
+
+def _classify_insert_error(exc: BaseException) -> str:
+    """Classe une exception de insert_df :
+       - 'infra'   -> interrompt tout l'import (UNKNOWN_TABLE / auth / reseau)
+       - 'data'    -> ligne / batch rejete, on continue
+    """
+    msg = str(exc).lower()
+    if any(m in msg for m in _INFRA_MARKERS):
+        return "infra"
+    return "data"
 
 
 def _execute_import(
     importer, meta, *, chunk_size: int, ch_database: str, ch_table: str,
+    create_auto: bool,
 ) -> None:
     store = _store()
     ch = make_client(settings.clickhouse)
@@ -239,29 +296,87 @@ def _execute_import(
         bytes_total=meta.bytes_total,
     )
 
-    loader.ensure_database(ch_database)
     progress = st.progress(0, text="Import en cours...")
     status_box = st.empty()
     rows_box = st.empty()
+
+    try:
+        loader.ensure_database(ch_database)
+    except Exception as exc:
+        # Impossible de creer la base -> infra, 0 rejete
+        msg = f"Impossible d'acceder a ClickHouse : {str(exc)[:300]}"
+        logger.error("import_infra_fail_ensure_db", run_id=run.id, error=msg)
+        store.finish_import(run.id, RunStatus.failed, error=msg)
+        status_box.error(msg, icon=":material/error:")
+        return
+
+    # --- create_auto : on cree la table a partir du 1er chunk ---
+    table_exists = loader.table_exists(ch_database, ch_table)
+
+    if not table_exists and not create_auto:
+        msg = (
+            f"La table `{ch_database}.{ch_table}` n'existe pas. "
+            "Activez « Creer la table si elle n'existe pas » ou creez-la "
+            "manuellement avant l'import."
+        )
+        logger.error("import_infra_fail_table_missing", run_id=run.id, error=msg)
+        store.finish_import(run.id, RunStatus.failed, error=msg)
+        status_box.error(msg, icon=":material/block:")
+        return
 
     total_rows = 0
     total_batches = 0
     rejected = 0
     rows_target_approx = max(meta.bytes_total // 200, 1) if meta.bytes_total > 0 else 1
     start = time.monotonic()
+    first_chunk_handled = False
+    first_error: str | None = None
 
     try:
         for chunk in importer.iter_chunks(chunk_size):
+            # Create auto au tout premier chunk (si pas encore existante)
+            if not first_chunk_handled and create_auto and not table_exists:
+                try:
+                    loader.create_table_from_dataframe(
+                        ch_database, ch_table, chunk.rows,
+                    )
+                    logger.info(
+                        "import_create_table_auto",
+                        database=ch_database, table=ch_table,
+                        n_columns=len(chunk.rows.columns),
+                    )
+                except Exception as exc:
+                    msg = f"Creation de la table echouee : {str(exc)[:300]}"
+                    logger.error("import_create_table_failed",
+                                 run_id=run.id, error=msg)
+                    store.finish_import(run.id, RunStatus.failed, error=msg)
+                    status_box.error(msg, icon=":material/error:")
+                    return
+            first_chunk_handled = True
+
             try:
                 loader.insert_from_dataframe(ch_database, ch_table, chunk.rows)
                 total_rows += len(chunk.rows)
                 total_batches += 1
             except Exception as exc:
-                rejected += len(chunk.rows)
+                category = _classify_insert_error(exc)
+                err_text = str(exc)[:300]
                 logger.warning(
-                    "import_chunk_failed",
-                    batch=chunk.index, rows=len(chunk.rows), error=str(exc)[:200],
+                    "import_chunk_insert_failed",
+                    batch=chunk.index, rows=len(chunk.rows),
+                    category=category, error=err_text,
                 )
+                if category == "infra":
+                    # Interruption immediate, 0 ligne compte comme rejetee
+                    msg = f"Erreur d'infrastructure : {err_text}"
+                    store.finish_import(run.id, RunStatus.failed, error=msg)
+                    status_box.error(msg, icon=":material/error:")
+                    return
+                # Erreur donnees : chunk rejete, on continue
+                rejected += len(chunk.rows)
+                if first_error is None:
+                    first_error = err_text
+
             # Mise a jour compteurs + UI
             store.update_import_counters(
                 run.id, rows_total=total_rows + rejected,
@@ -280,21 +395,37 @@ def _execute_import(
             run.id, rows_total=total_rows + rejected,
             rows_inserted=total_rows, rows_rejected=rejected,
         )
-        if rejected > 0:
-            store.finish_import(run.id, RunStatus.failed,
-                                error=f"{rejected} lignes rejetees (voir logs).")
-            status_box.warning(
-                f"Import termine avec erreurs : {total_rows} OK, {rejected} rejetees "
-                f"({duration:.1f} s)",
-                icon=":material/warning:",
-            )
+
+        # --- Determination du statut final ---
+        if total_rows == 0 and rejected > 0:
+            # Toutes les lignes rejetees mais pas d'erreur infra
+            status = RunStatus.failed
+            msg = f"0 ligne inseree, {rejected} rejetees. 1re erreur : {first_error or '?'}"
+            store.finish_import(run.id, status, error=msg)
+            status_box.error(msg, icon=":material/error:")
+        elif rejected > 0:
+            status = RunStatus.completed_with_errors
+            msg = (
+                f"{total_rows:_} inserees, {rejected:_} rejetees "
+                f"({100*total_rows/(total_rows+rejected):.1f}% succes). "
+                f"1re erreur : {first_error or '?'}"
+            ).replace("_", " ")
+            store.finish_import(run.id, status, error=msg)
+            status_box.warning(msg, icon=":material/warning:")
+        elif total_rows == 0:
+            status = RunStatus.failed
+            msg = "0 ligne lue dans le fichier (fichier vide ou erreur de parsing)."
+            store.finish_import(run.id, status, error=msg)
+            status_box.error(msg, icon=":material/error:")
         else:
-            store.finish_import(run.id, RunStatus.ok)
+            status = RunStatus.completed
+            store.finish_import(run.id, status)
             status_box.success(
                 f"Import termine : {total_rows:_} lignes en {total_batches} lot(s) "
                 f"({duration:.1f} s)".replace("_", " "),
                 icon=":material/check_circle:",
             )
+
     except Exception as exc:
         logger.exception("import_failed", run_id=run.id)
         store.finish_import(run.id, RunStatus.failed, error=str(exc)[:500])

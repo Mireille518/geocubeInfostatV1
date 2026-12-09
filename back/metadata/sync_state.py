@@ -49,8 +49,19 @@ class WatchStatus(str, Enum):
 
 
 class RunStatus(str, Enum):
+    """Statuts generiques pour sync_runs ET import_runs.
+
+    - running                : operation en cours
+    - ok (legacy)            : alias de 'completed' pour compat ascendante
+    - completed              : 100% succes (lignes ou tables)
+    - completed_with_errors  : au moins 1 succes + au moins 1 echec
+    - failed                 : 0 succes (erreur infra ou tout rejete)
+    - cancelled              : annule par l'utilisateur
+    """
     running = "running"
     ok = "ok"
+    completed = "completed"
+    completed_with_errors = "completed_with_errors"
     failed = "failed"
     cancelled = "cancelled"
 
