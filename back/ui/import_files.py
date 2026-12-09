@@ -23,7 +23,7 @@ import streamlit as st
 from config.logging import get_logger
 from config.settings import is_demo_mode, settings
 from core.clickhouse_connector import make_client
-from core.file_importer import make_importer
+from core.file_importer import BadLineStrategy, CSVImporter, make_importer
 from core.loader import ClickHouseLoader
 from metadata.sync_state import RunStatus, SyncStateStore
 from ui._assets import page_header
@@ -81,8 +81,65 @@ def _tab_new_import() -> None:
     data = uploaded.getvalue()
     filename = uploaded.name
 
+    # Pour CSV, on expose des controles : separateur, encodage, strategie
+    is_csv = filename.lower().endswith((".csv", ".tsv", ".txt"))
+    sep_override = None
+    enc_override = None
+    bad_strategy = BadLineStrategy.error
+
+    if is_csv:
+        with st.expander("Options CSV", expanded=False):
+            cA, cB, cC = st.columns(3)
+            sep_choice = cA.selectbox(
+                "Separateur",
+                options=["Detecter (auto)", "Virgule ,", "Point-virgule ;",
+                         "Tabulation", "Pipe |", "Autre..."],
+                index=0,
+            )
+            custom_sep = cA.text_input("Separateur personnalise",
+                                       value="", max_chars=3,
+                                       disabled=sep_choice != "Autre...")
+            enc_choice = cB.selectbox(
+                "Encodage",
+                options=["Detecter (auto)", "utf-8", "utf-8-sig", "cp1252", "latin-1"],
+                index=0,
+            )
+            bad_choice = cC.selectbox(
+                "Lignes malformees",
+                options=[
+                    "Arreter (strict)",
+                    "Ignorer avec rapport",
+                    "Mettre de cote (quarantaine)",
+                ],
+                index=0,
+                help="Aucune ligne n'est jamais supprimee silencieusement.",
+            )
+            sep_override = {
+                "Virgule ,": ",", "Point-virgule ;": ";",
+                "Tabulation": "\t", "Pipe |": "|",
+                "Autre...": custom_sep or None,
+            }.get(sep_choice)
+            enc_override = None if enc_choice.startswith("Detecter") else enc_choice
+            bad_strategy = {
+                "Arreter (strict)": BadLineStrategy.error,
+                "Ignorer avec rapport": BadLineStrategy.skip,
+                "Mettre de cote (quarantaine)": BadLineStrategy.quarantine,
+            }[bad_choice]
+
     try:
-        importer = make_importer(filename, data)
+        if is_csv:
+            importer = CSVImporter(
+                data, filename,
+                sep=sep_override, encoding=enc_override,
+                bad_lines_strategy=bad_strategy,
+            )
+            st.caption(
+                f"Dialecte : sep={importer.dialect.sep!r} "
+                f"encoding={importer.dialect.encoding} "
+                f"detecte={importer.dialect.detected}"
+            )
+        else:
+            importer = make_importer(filename, data)
     except NotImplementedError as exc:
         st.error(str(exc), icon=":material/block:")
         return
