@@ -22,8 +22,24 @@ from typing import Any, Iterator
 
 
 class SchemaRunStatus(str, Enum):
+    """Statuts d'un schema_run, enrichis pour distinguer les cas pratiques.
+
+    - pending  : run cree, attend lancement (actuellement pas utilise, reserve).
+    - running  : thread actif, heartbeat recent.
+    - completed              : 100% des tables OK.
+    - completed_with_errors  : au moins 1 ok ET au moins 1 failed.
+    - failed   : 0 table OK (echec global ou toutes les tables ont echoue).
+    - cancelled: annule par l'utilisateur via cancel_requested.
+    - paused   : interrompu (session morte, cleanup au boot sur heartbeat stale).
+
+    L'ancienne valeur `ok` reste reconnue en lecture pour compatibilite ; les
+    nouveaux runs utilisent `completed` ou `completed_with_errors`.
+    """
+    pending = "pending"
     running = "running"
-    ok = "ok"
+    completed = "completed"
+    completed_with_errors = "completed_with_errors"
+    ok = "ok"              # legacy, mappe vers completed en lecture
     failed = "failed"
     cancelled = "cancelled"
     paused = "paused"
@@ -61,6 +77,7 @@ class SchemaRun:
     bytes_total: int
     status: SchemaRunStatus
     cancel_requested: bool
+    heartbeat_at: str | None
     error: str | None
 
 
@@ -98,8 +115,13 @@ CREATE TABLE IF NOT EXISTS schema_runs (
     bytes_total       INTEGER NOT NULL DEFAULT 0,
     status            TEXT NOT NULL,
     cancel_requested  INTEGER NOT NULL DEFAULT 0,
+    heartbeat_at      TEXT,
     error             TEXT
 );
+
+-- Migration douce : ajout de heartbeat_at sur bases existantes (ignore si deja la)
+-- (ALTER TABLE IF NOT EXISTS n'existe pas en SQLite, on utilise un try/except
+--  au niveau Python dans SchemaRunStore.__init__)
 
 CREATE INDEX IF NOT EXISTS idx_schema_runs_status
     ON schema_runs(status, started_at DESC);
@@ -139,6 +161,11 @@ class SchemaRunStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA_SQL)
+            # Migration douce : ajoute heartbeat_at si absent (base ancienne).
+            try:
+                conn.execute("ALTER TABLE schema_runs ADD COLUMN heartbeat_at TEXT")
+            except sqlite3.OperationalError:
+                pass  # colonne deja presente
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -204,6 +231,46 @@ class SchemaRunStore:
                 "SELECT cancel_requested FROM schema_runs WHERE id=?", (run_id,),
             ).fetchone()
             return bool(row["cancel_requested"]) if row else False
+
+    def heartbeat(self, run_id: int) -> None:
+        """Marqueur ecrit par le thread actif pour signaler qu'il est vivant.
+
+        Appele toutes les ~60s depuis `_run_loop`. Sert au cleanup : au
+        prochain demarrage de la page, les runs 'running' sans heartbeat
+        recent sont consideres morts et passes a 'paused'.
+        """
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE schema_runs SET heartbeat_at=? WHERE id=?",
+                (_now_iso(), run_id),
+            )
+
+    def mark_stale_runs_paused(self, threshold_seconds: int = 180) -> list[int]:
+        """Passe en 'paused' les runs 'running' sans heartbeat depuis plus de
+        threshold_seconds.
+
+        Retourne la liste des ids des runs reconcilies, pour que l'UI puisse
+        afficher un message explicatif.
+        """
+        from datetime import timedelta
+        cutoff = (datetime.now(timezone.utc)
+                  - timedelta(seconds=threshold_seconds)).isoformat(timespec="seconds")
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM schema_runs WHERE status=? "
+                "AND (heartbeat_at IS NULL OR heartbeat_at < ?)",
+                (SchemaRunStatus.running.value, cutoff),
+            ).fetchall()
+            ids = [r["id"] for r in rows]
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                conn.execute(
+                    f"UPDATE schema_runs SET status=?, finished_at=?, "
+                    f"error=COALESCE(error, 'Run reconcilie : heartbeat stale.') "
+                    f"WHERE id IN ({placeholders})",
+                    (SchemaRunStatus.paused.value, _now_iso(), *ids),
+                )
+            return ids
 
     def refresh_counters(self, run_id: int) -> None:
         """Recalcule tables_ok / tables_failed / tables_skipped / rows_total
@@ -289,6 +356,11 @@ class SchemaRunStore:
 # ---------- converters ----------
 
 def _to_run(row: sqlite3.Row) -> SchemaRun:
+    # Tolere l'absence de heartbeat_at (bases anciennes).
+    try:
+        heartbeat = row["heartbeat_at"]
+    except (IndexError, KeyError):
+        heartbeat = None
     return SchemaRun(
         id=row["id"],
         pg_schema=row["pg_schema"],
@@ -304,6 +376,7 @@ def _to_run(row: sqlite3.Row) -> SchemaRun:
         bytes_total=row["bytes_total"],
         status=SchemaRunStatus(row["status"]),
         cancel_requested=bool(row["cancel_requested"]),
+        heartbeat_at=heartbeat,
         error=row["error"],
     )
 

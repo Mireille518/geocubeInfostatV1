@@ -14,6 +14,8 @@ Contraintes :
 """
 from __future__ import annotations
 
+import threading
+import time
 from dataclasses import asdict
 
 import humanize
@@ -58,6 +60,16 @@ def render() -> None:
         "Les vues sont ignorees et listees dans le rapport. "
         "Plafond par defaut : 500 M lignes au total."
     )
+
+    # Cleanup au boot : reconcilie les runs 'running' sans heartbeat recent.
+    stale_ids = _store().mark_stale_runs_paused(threshold_seconds=180)
+    if stale_ids:
+        st.warning(
+            f"{len(stale_ids)} run(s) interrompu(s) detecte(s) et marque(s) "
+            f"'paused' (heartbeat stale > 3 min). Reprise possible via l'onglet "
+            "**Executions**.",
+            icon=":material/warning:",
+        )
 
     cfg = _effective_pg_settings()
     if not cfg.is_configured():
@@ -236,8 +248,42 @@ def _launch_run(mig: SchemaMigrator, plan: SchemaMigrationPlan, preview: dict) -
         return
 
     st.session_state["_current_schema_run"] = run.id
-    st.success(f"Run #{run.id} cree avec {len(preview['tables'])} tables. "
-               "Allez dans l'onglet **Executions** pour suivre.")
+
+    # Lancement reel en thread de fond (daemon=True pour ne pas bloquer le
+    # process principal si l'utilisateur ferme Streamlit).
+    def _bg_execute(run_id: int, plan: SchemaMigrationPlan) -> None:
+        try:
+            # On reconstruit le migrator cote thread pour avoir ses propres
+            # connecteurs (psycopg3 n'est pas thread-safe au niveau connexion).
+            local_pg = PostgresConnector(_effective_pg_settings())
+            local_ch = make_client(settings.clickhouse)
+            local_store = _store()
+            local_mig = SchemaMigrator(
+                local_pg, local_ch, local_store,
+                settings.migration.state_db_path,
+            )
+            run_obj = local_store.get_run(run_id)
+            if run_obj is None:
+                logger.error("bg_execute_run_not_found", run_id=run_id)
+                return
+            local_mig.execute(run_obj, plan)
+        except Exception:
+            # Garde-fou : SchemaMigrator._run_loop a deja son propre garde-fou
+            # qui ecrit 'failed' en SQLite. Ici on log seulement.
+            logger.exception("bg_execute_crashed", run_id=run_id)
+
+    t = threading.Thread(
+        target=_bg_execute, args=(run.id, plan), daemon=True,
+        name=f"schema_run_{run.id}",
+    )
+    t.start()
+
+    st.success(
+        f"Run #{run.id} lance en arriere-plan avec {len(preview['tables'])} "
+        "tables. Allez dans l'onglet **Executions** pour suivre la progression "
+        "en temps reel.",
+        icon=":material/rocket_launch:",
+    )
 
 
 # ---------- onglet 2 : executions ----------
@@ -249,21 +295,59 @@ def _tab_executions() -> None:
         st.info("Aucune execution. Creez un plan dans l'onglet precedent.")
         return
 
-    labels = {r.id: f"#{r.id} {r.pg_schema} -> {r.ch_database} ({r.status.value})"
+    labels = {r.id: f"#{r.id} {r.pg_schema} -> {r.ch_database}"
               for r in runs}
     sel = st.selectbox("Run", list(labels.keys()), format_func=lambda x: labels[x])
-    run = store.get_run(sel)
+    if sel is None:
+        return
+    _render_run_details(sel)
+
+
+@st.fragment(run_every="2s")
+def _render_run_details(run_id: int) -> None:
+    """Fragment auto-refresh toutes les 2s pendant l'execution.
+
+    Relit SQLite a chaque tick. Si le run est termine, s'arrete d'elle-meme
+    (en fait Streamlit continue le rerun mais le contenu ne change plus).
+    """
+    store = _store()
+    run = store.get_run(run_id)
     if run is None:
+        st.error(f"Run #{run_id} introuvable.")
         return
 
     c = st.columns(5)
-    c[0].metric("Statut", run.status.value)
+    c[0].metric("Statut", _pretty_status(run.status))
     c[1].metric("Tables OK", run.tables_ok)
     c[2].metric("Tables KO", run.tables_failed)
     c[3].metric("Ignorees", run.tables_skipped)
     c[4].metric("Lignes", f"{run.rows_total:_}".replace("_", " "))
 
+    # Progression globale reelle
+    if run.tables_total:
+        done = run.tables_ok + run.tables_failed + run.tables_skipped
+        pct = min(1.0, done / max(1, run.tables_total))
+        st.progress(pct, text=f"{done}/{run.tables_total} tables traitees")
+
     tables = store.list_tables(run.id)
+    # Table en cours (si une)
+    current = next((t for t in tables if t.status.value == "running"), None)
+    if current:
+        st.info(
+            f":material/sync: Migration en cours : "
+            f"`{current.pg_schema}.{current.pg_table}` ({current.rows_copied:_} "
+            f"lignes transferees)".replace("_", " ")
+        )
+
+    # Dernier message d'erreur
+    recent_error = next(
+        (t.error for t in sorted(tables, key=lambda x: x.finished_at or "",
+                                  reverse=True)
+         if t.status.value == "failed" and t.error), None,
+    )
+    if recent_error:
+        st.caption(f":material/error: Derniere erreur : {recent_error[:150]}")
+
     df = pd.DataFrame([
         {
             "id": t.id,
@@ -282,13 +366,31 @@ def _tab_executions() -> None:
 
     # Actions : annuler / reprendre
     if run.status == SchemaRunStatus.running:
-        if st.button(":material/cancel: Demander l'annulation"):
+        if st.button(":material/cancel: Demander l'annulation",
+                     key=f"cancel_{run.id}"):
             store.request_cancel(run.id)
-            st.info("Annulation demandee. L'arret aura lieu apres la table en cours.")
+            st.info(
+                "Annulation demandee. L'arret aura lieu apres la table en cours."
+            )
     elif run.status in (SchemaRunStatus.failed, SchemaRunStatus.cancelled,
-                        SchemaRunStatus.paused):
-        if st.button(":material/replay: Reprendre les tables non terminees"):
+                        SchemaRunStatus.paused,
+                        SchemaRunStatus.completed_with_errors):
+        if st.button(":material/replay: Reprendre les tables non terminees",
+                     key=f"resume_{run.id}"):
             _resume_run(run)
+
+
+def _pretty_status(status: SchemaRunStatus) -> str:
+    return {
+        SchemaRunStatus.pending: "En attente",
+        SchemaRunStatus.running: "En cours",
+        SchemaRunStatus.completed: "Terminee",
+        SchemaRunStatus.completed_with_errors: "Terminee (avec erreurs)",
+        SchemaRunStatus.ok: "Terminee",                 # legacy -> affiche "Terminee"
+        SchemaRunStatus.failed: "Echec",
+        SchemaRunStatus.cancelled: "Annulee",
+        SchemaRunStatus.paused: "En pause",
+    }.get(status, status.value)
 
 
 def _resume_run(run) -> None:

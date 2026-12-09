@@ -13,6 +13,7 @@ Garde-fou : plafond total HARD_SCHEMA_MAX_ROWS (configurable, defaut 500 M).
 from __future__ import annotations
 
 import fnmatch
+import time
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -35,6 +36,38 @@ logger = get_logger(__name__)
 
 # Plafond total par defaut : 500 M lignes (choix utilisateur).
 HARD_SCHEMA_MAX_ROWS = 500_000_000
+
+# Heartbeat du thread actif : periode entre deux ecritures en SQLite.
+# Le cleanup au boot considere mort tout run sans heartbeat > HEARTBEAT_STALE_SEC.
+HEARTBEAT_INTERVAL_SEC = 60
+HEARTBEAT_STALE_SEC = 180
+
+# Retry sur erreurs reseau transientes. Backoff exponentiel 1s, 2s, 4s.
+NETWORK_RETRY_MAX = 3
+NETWORK_RETRY_BACKOFF_BASE_SEC = 1.0
+
+
+def _is_transient_network_error(exc: BaseException) -> bool:
+    """Heuristique : True pour les erreurs reputees temporaires (retry conseille).
+
+    On evite d'importer les modules pour ne pas lier la detection a leur
+    version. Base sur le nom de la classe + le texte du message.
+    """
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    transient_classes = (
+        "connectionerror", "timeouterror", "operationalerror",
+        "networkerror", "readtimeout", "writetimeout", "connecttimeout",
+        "disconnectionerror", "connectionreseterror",
+    )
+    if any(tc in name for tc in transient_classes):
+        return True
+    transient_markers = (
+        "connection refused", "connection reset", "timed out", "timeout",
+        "temporarily unavailable", "broken pipe", "server closed the connection",
+        "could not connect", "no route to host",
+    )
+    return any(m in msg for m in transient_markers)
 
 
 @dataclass
@@ -176,18 +209,76 @@ class SchemaMigrator:
         statuses_to_do = ("pending", "failed", "interrupted") if resume else ("pending",)
         tables = self._store.list_tables(run_id, status_in=statuses_to_do)
         total_rows = 0
+        last_heartbeat = 0.0
 
-        for row in tables:
-            # Annulation demandee ?
-            if self._store.cancel_requested(run_id):
-                self._store.finish_run(run_id, SchemaRunStatus.cancelled)
+        # Premier heartbeat au demarrage.
+        self._store.heartbeat(run_id)
+
+        try:
+            for row in tables:
+                # Annulation demandee ?
+                if self._store.cancel_requested(run_id):
+                    self._store.finish_run(run_id, SchemaRunStatus.cancelled)
+                    self._store.refresh_counters(run_id)
+                    return self._build_report(run_id, SchemaRunStatus.cancelled)
+
+                # Heartbeat periodique (independant du temps passe sur une table).
+                now = time.monotonic()
+                if now - last_heartbeat >= HEARTBEAT_INTERVAL_SEC:
+                    self._store.heartbeat(run_id)
+                    last_heartbeat = now
+
+                self._store.mark_table_running(row.id)
+                if progress_cb:
+                    progress_cb(row)
+
+                self._migrate_one_table_with_retry(
+                    run_id=run_id, row=row, plan=plan,
+                )
+                total_rows += 0  # compteur recalcule depuis SQLite via refresh_counters
                 self._store.refresh_counters(run_id)
-                return self._build_report(run_id, SchemaRunStatus.cancelled)
 
-            self._store.mark_table_running(row.id)
-            if progress_cb:
-                progress_cb(row)
+            # ---- Determination du statut final COHERENT ----
+            final_tables = self._store.list_tables(run_id)
+            n_ok = sum(1 for t in final_tables if t.status == TableMigrationStatus.ok)
+            n_failed = sum(1 for t in final_tables
+                           if t.status == TableMigrationStatus.failed)
 
+            if n_failed == 0:
+                status = SchemaRunStatus.completed
+            elif n_ok > 0:
+                # Au moins 1 OK et au moins 1 failed -> partiel
+                status = SchemaRunStatus.completed_with_errors
+            else:
+                # 0 OK et >= 1 failed -> echec global
+                status = SchemaRunStatus.failed
+
+            self._store.finish_run(run_id, status)
+            self._store.refresh_counters(run_id)
+            return self._build_report(run_id, status)
+
+        except Exception as exc:
+            # Garde-fou : une exception echappee ne doit JAMAIS laisser le run
+            # en 'running' indefiniment.
+            logger.exception("schema_run_loop_crashed", run_id=run_id)
+            self._store.finish_run(
+                run_id, SchemaRunStatus.failed, error=str(exc)[:500],
+            )
+            return self._build_report(run_id, SchemaRunStatus.failed)
+
+    def _migrate_one_table_with_retry(
+        self, run_id: int, row: SchemaRunTable, plan: SchemaMigrationPlan,
+    ) -> None:
+        """Migre UNE table en retry contre les erreurs reseau transientes.
+
+        Max NETWORK_RETRY_MAX tentatives, backoff exponentiel. En fin de boucle,
+        la table est marquee ok/failed en SQLite — jamais laissee en 'running'.
+        """
+        attempt = 0
+        last_error: str | None = None
+
+        while attempt < NETWORK_RETRY_MAX:
+            attempt += 1
             try:
                 plan_table = MigrationPlan(
                     pg_schema=row.pg_schema,
@@ -208,33 +299,54 @@ class SchemaMigrator:
                         rows_copied=report.rows_copied,
                         migration_id=report.migration_id,
                     )
-                    total_rows += report.rows_copied
-                else:
-                    self._store.mark_table_done(
-                        row.id, TableMigrationStatus.failed,
-                        rows_copied=report.rows_copied,
-                        migration_id=report.migration_id,
-                        error=report.last_error,
-                    )
+                    return
+                last_error = report.last_error or "migration status != completed"
+
+                # Si l'erreur rapportee est transiente, on retry.
+                if last_error and _is_transient_network_error(RuntimeError(last_error)):
+                    if attempt < NETWORK_RETRY_MAX:
+                        backoff = NETWORK_RETRY_BACKOFF_BASE_SEC * (2 ** (attempt - 1))
+                        logger.warning(
+                            "schema_table_retry",
+                            run_id=run_id, table=row.pg_table,
+                            attempt=attempt, backoff=backoff,
+                        )
+                        time.sleep(backoff)
+                        continue
+                # Erreur definitive -> on marque failed, pas de retry.
+                self._store.mark_table_done(
+                    row.id, TableMigrationStatus.failed,
+                    rows_copied=report.rows_copied,
+                    migration_id=report.migration_id,
+                    error=last_error,
+                )
+                return
+
             except Exception as exc:
+                last_error = str(exc)[:500]
+                if _is_transient_network_error(exc) and attempt < NETWORK_RETRY_MAX:
+                    backoff = NETWORK_RETRY_BACKOFF_BASE_SEC * (2 ** (attempt - 1))
+                    logger.warning(
+                        "schema_table_retry_exc",
+                        run_id=run_id, table=row.pg_table,
+                        attempt=attempt, backoff=backoff, error=last_error,
+                    )
+                    time.sleep(backoff)
+                    continue
                 logger.exception(
                     "schema_table_failed",
                     schema_run_id=run_id, table=row.pg_table,
                 )
                 self._store.mark_table_done(
-                    row.id, TableMigrationStatus.failed,
-                    error=str(exc)[:500],
+                    row.id, TableMigrationStatus.failed, error=last_error,
                 )
+                return
 
-            self._store.refresh_counters(run_id)
-
-        # Determination du statut final
-        final_tables = self._store.list_tables(run_id)
-        has_failed = any(t.status == TableMigrationStatus.failed for t in final_tables)
-        status = SchemaRunStatus.failed if has_failed else SchemaRunStatus.ok
-        self._store.finish_run(run_id, status)
-        self._store.refresh_counters(run_id)
-        return self._build_report(run_id, status)
+        # Tous les retries epuises
+        self._store.mark_table_done(
+            row.id, TableMigrationStatus.failed,
+            error=f"Retries epuises ({NETWORK_RETRY_MAX}) : {last_error or 'inconnu'}",
+        )
 
     def _pick_order_by(self, schema: str, table: str) -> str:
         """Choisit une colonne pour la pagination key-paged.

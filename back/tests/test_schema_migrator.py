@@ -199,10 +199,94 @@ def test_execute_isolates_failures(store, tmp_path):
         run = mig.start_run(plan)
         report = mig.execute(run, plan)
 
+    # 2 OK + 1 KO -> completed_with_errors (nouveau statut)
     assert report.tables_ok == 2
     assert report.tables_failed == 1
     assert report.rows_total == 20
-    assert report.status == SchemaRunStatus.failed  # a cause de "bad"
+    assert report.status == SchemaRunStatus.completed_with_errors
+
+
+def test_execute_all_ok_returns_completed(store, tmp_path):
+    """100% OK -> status = completed (pas 'ok' legacy)."""
+    tables = [_FakeTableInfo("p", f"t{i}", "r", 10, 1) for i in range(3)]
+    details_mock = MagicMock()
+    details_mock.primary_key_columns = ["id"]
+    details_mock.columns = [MagicMock(column=MagicMock(name="id"))]
+
+    def fake_mgr_run(self, plan_table, progress_cb=None):
+        from core.migration_manager import MigrationReport
+        return MigrationReport(
+            migration_id=1, rows_copied=10, batches=1, duration_s=0.1,
+            status="completed", last_error=None, ignored_columns=[],
+        )
+
+    with patch("core.schema_migrator.SchemaAnalyzer") as MockAnalyzer, \
+         patch("core.schema_migrator.MigrationManager.run", fake_mgr_run):
+        analyzer = MockAnalyzer.return_value
+        analyzer.list_tables.return_value = tables
+        analyzer.describe_table.return_value = details_mock
+        mig = SchemaMigrator(MagicMock(), MagicMock(), store, tmp_path / "x.db")
+        plan = SchemaMigrationPlan("p", "g", SchemaStrategy.skip_existing)
+        run = mig.start_run(plan)
+        report = mig.execute(run, plan)
+
+    assert report.status == SchemaRunStatus.completed
+    assert report.tables_ok == 3
+    assert report.tables_failed == 0
+
+
+def test_execute_all_failed_returns_failed(store, tmp_path):
+    """0 OK + >=1 failed -> status = failed."""
+    tables = [_FakeTableInfo("p", "a", "r", 10, 1)]
+    details_mock = MagicMock()
+    details_mock.primary_key_columns = ["id"]
+    details_mock.columns = [MagicMock(column=MagicMock(name="id"))]
+
+    def fake_mgr_run(self, plan_table, progress_cb=None):
+        from core.migration_manager import MigrationReport
+        return MigrationReport(
+            migration_id=1, rows_copied=0, batches=0, duration_s=0.1,
+            status="failed", last_error="x", ignored_columns=[],
+        )
+
+    with patch("core.schema_migrator.SchemaAnalyzer") as MockAnalyzer, \
+         patch("core.schema_migrator.MigrationManager.run", fake_mgr_run):
+        analyzer = MockAnalyzer.return_value
+        analyzer.list_tables.return_value = tables
+        analyzer.describe_table.return_value = details_mock
+        mig = SchemaMigrator(MagicMock(), MagicMock(), store, tmp_path / "x.db")
+        plan = SchemaMigrationPlan("p", "g", SchemaStrategy.skip_existing)
+        run = mig.start_run(plan)
+        report = mig.execute(run, plan)
+
+    assert report.status == SchemaRunStatus.failed
+
+
+def test_execute_crash_never_leaves_running(store, tmp_path):
+    """Si une exception echappe au _run_loop, le run doit finir 'failed',
+    jamais rester 'running'."""
+    tables = [_FakeTableInfo("p", "a", "r", 10, 1)]
+    details_mock = MagicMock()
+    details_mock.primary_key_columns = ["id"]
+    details_mock.columns = [MagicMock(column=MagicMock(name="id"))]
+
+    with patch("core.schema_migrator.SchemaAnalyzer") as MockAnalyzer, \
+         patch(
+             "core.schema_migrator.SchemaMigrator._migrate_one_table_with_retry",
+             side_effect=RuntimeError("crash inattendu"),
+         ):
+        analyzer = MockAnalyzer.return_value
+        analyzer.list_tables.return_value = tables
+        analyzer.describe_table.return_value = details_mock
+        mig = SchemaMigrator(MagicMock(), MagicMock(), store, tmp_path / "x.db")
+        plan = SchemaMigrationPlan("p", "g", SchemaStrategy.skip_existing)
+        run = mig.start_run(plan)
+        report = mig.execute(run, plan)
+
+    assert report.status == SchemaRunStatus.failed
+    refreshed = store.get_run(run.id)
+    assert refreshed.status == SchemaRunStatus.failed
+    assert refreshed.finished_at is not None
 
 
 def test_cancel_request_stops_after_current_table(store, tmp_path):
