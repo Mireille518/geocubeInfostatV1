@@ -123,30 +123,31 @@ def main() -> None:
     # Sans ce parametre, Streamlit utilise le __name__ de la callable
     # (toutes nos pages exposent `render`), ce qui genere un conflit
     # "Two pages resolve to the URL pathname /render".
+    # Icones : famille Material unifiee (coherence pro, pas d'emoji).
     pages = [
         st.Page(
             dashboard.render,
             title="Tableau de bord",
-            icon="📊",
+            icon=":material/dashboard:",
             url_path="dashboard",
             default=True,
         ),
         st.Page(
             connexions.render,
             title="Connexions",
-            icon="🔌",
+            icon=":material/database:",
             url_path="connexions",
         ),
         st.Page(
             explorateur.render,
             title="Explorateur",
-            icon="🗂️",
+            icon=":material/folder_open:",
             url_path="explorateur",
         ),
         st.Page(
             migration.render,
-            title="Migration",
-            icon="🚚",
+            title="Migration table",
+            icon=":material/moving:",
             url_path="migration",
         ),
         st.Page(
