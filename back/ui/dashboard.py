@@ -22,7 +22,7 @@ from core.clickhouse_connector import make_client
 from core.postgres_connector import PostgresConnector
 from core.schema_analyzer import SchemaAnalyzer
 from metadata.migration_state import MigrationStateStore, MigrationStatus
-from ui._assets import page_header
+from ui._assets import page_header, status_badge
 
 logger = get_logger(__name__)
 
@@ -231,13 +231,16 @@ def render() -> None:
 
 
 def _status_card(col, label: str, ok: bool | None, detail: str, icon: str) -> None:
-    """Carte 'KO/OK' colored pour une connexion."""
+    """Carte 'KO/OK' coloree pour une connexion : badge pill + ligne discrete."""
     with col:
-        if ok:
-            st.success(f"{label} : connecte", icon=icon)
-        elif ok is False:
-            st.error(f"{label} : indisponible", icon=icon)
-            if detail:
+        with st.container(border=True):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown(f"**{label}**")
+                if ok:
+                    status_badge("completed", text="Connecte")
+                elif ok is False:
+                    status_badge("failed", text="Indisponible")
+                else:
+                    status_badge("pending", text="Non teste")
+            if ok is False and detail:
                 st.caption(detail)
-        else:
-            st.info(f"{label} : non teste", icon=icon)

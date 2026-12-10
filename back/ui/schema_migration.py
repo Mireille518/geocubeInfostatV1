@@ -39,7 +39,7 @@ from metadata.schema_migration_state import (
     SchemaStrategy,
     TableMigrationStatus,
 )
-from ui._assets import page_header
+from ui._assets import page_header, status_badge
 
 logger = get_logger(__name__)
 
@@ -331,12 +331,15 @@ def _render_run_details(run_id: int) -> None:
         st.error(f"Run #{run_id} introuvable.")
         return
 
-    c = st.columns(5)
-    c[0].metric("Statut", _pretty_status(run.status))
-    c[1].metric("Tables OK", run.tables_ok)
-    c[2].metric("Tables KO", run.tables_failed)
-    c[3].metric("Ignorees", run.tables_skipped)
-    c[4].metric("Lignes", f"{run.rows_total:_}".replace("_", " "))
+    # Statut en badge pill (visible, colore) au-dessus des compteurs.
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.caption("Statut :")
+        status_badge(run.status.value)
+    c = st.columns(4)
+    c[0].metric("Tables OK", run.tables_ok)
+    c[1].metric("Tables KO", run.tables_failed)
+    c[2].metric("Ignorees", run.tables_skipped)
+    c[3].metric("Lignes", f"{run.rows_total:_}".replace("_", " "))
 
     # Progression globale reelle
     if run.tables_total:
