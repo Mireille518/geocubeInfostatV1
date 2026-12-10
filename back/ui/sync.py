@@ -19,6 +19,7 @@ from config.logging import get_logger
 from config.settings import PostgresSettings, is_demo_mode, settings
 from core.cdc import ChangeReport, make_strategy
 from core.clickhouse_connector import make_client
+from core.loader import sanitize_ch_identifier
 from core.postgres_connector import PostgresConnector
 from core.schema_analyzer import SchemaAnalyzer
 from core.sync_manager import HARD_SYNC_MAX_ROWS, SyncManager
@@ -157,14 +158,24 @@ def _tab_watched() -> None:
         disabled=strategy != CdcStrategy.updated_at,
     )
 
-    ch_db = st.text_input("Base cible CH", value=settings.clickhouse.database)
+    # Defaut : base CH = nom du schema PG (preserve l'organisation par schema).
+    default_ch_db = sanitize_ch_identifier(sel_schema, fallback=settings.clickhouse.database)
+    ch_db = st.text_input(
+        "Base cible CH",
+        value=default_ch_db,
+        key=f"sync_ch_db::{sel_schema}",
+        help=(
+            "Par defaut, la base porte le nom du schema PG. La base est creee "
+            "cote ClickHouse si elle n'existe pas."
+        ),
+    )
     ch_tb = st.text_input("Table cible CH", value=sel_table)
 
     if st.button("Ajouter a la surveillance", type="primary"):
         try:
             w = store.add_watched_table(
                 pg_schema=sel_schema, pg_table=sel_table,
-                ch_database=ch_db.strip() or settings.clickhouse.database,
+                ch_database=ch_db.strip() or default_ch_db,
                 ch_table=ch_tb.strip() or sel_table,
                 strategy=strategy,
                 key_column=key_column.strip() or None,

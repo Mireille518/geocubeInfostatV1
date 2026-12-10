@@ -268,11 +268,29 @@ def infer_ch_schema(df: Any) -> list[tuple[str, str]]:
 
 def _sanitize_column(name: str) -> str:
     """Nettoie un nom de colonne pour CH (espaces, accents, caracteres speciaux)."""
+    return sanitize_ch_identifier(name, fallback="col")
+
+
+def sanitize_ch_identifier(name: str, *, fallback: str = "db") -> str:
+    """Nettoie un identifiant (base, table, colonne) pour ClickHouse.
+
+    Regles :
+      - normalisation NFKD + chute ASCII (les accents disparaissent : "Cafe" <- "Cafe")
+      - caracteres non alphanumeriques remplaces par _
+      - _ multiples fusionnes, _ de tete/queue enleves
+      - prefixe _ si le resultat commence par un chiffre
+      - fallback si le resultat est vide apres nettoyage
+
+    Partage avec _sanitize_column : meme logique, mais exposition publique
+    pour que les UIs (migration schema, migration table, synchro) puissent
+    pre-remplir leur champ "base cible CH" depuis le nom du schema source.
+    """
+    if not name:
+        return fallback
     import unicodedata
-    nfkd = unicodedata.normalize("NFKD", name)
+    nfkd = unicodedata.normalize("NFKD", str(name))
     ascii_name = nfkd.encode("ascii", "ignore").decode("ascii")
-    # Remplace non-alphanumeriques par _, evite les _ multiples
-    out = []
+    out: list[str] = []
     prev_underscore = False
     for ch in ascii_name:
         if ch.isalnum():
@@ -283,7 +301,6 @@ def _sanitize_column(name: str) -> str:
                 out.append("_")
                 prev_underscore = True
     cleaned = "".join(out).strip("_")
-    # Chiffre en 1ere position -> prefixe avec _
     if cleaned and cleaned[0].isdigit():
         cleaned = "_" + cleaned
-    return cleaned or "col"
+    return cleaned or fallback

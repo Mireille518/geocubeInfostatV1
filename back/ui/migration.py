@@ -22,6 +22,7 @@ import streamlit as st
 from config.logging import get_logger
 from config.settings import ClickHouseMode, PostgresSettings, is_demo_mode, settings
 from core.clickhouse_connector import make_client
+from core.loader import sanitize_ch_identifier
 from core.migration_manager import (
     HARD_MAX_ROWS,
     MigrationManager,
@@ -179,7 +180,19 @@ def _tab_new_migration() -> None:
             ),
         )
 
-    ch_database = st.text_input("Base cible ClickHouse", value=ch_cfg.database)
+    # Defaut : nom de la base CH = nom du schema PG selectionne (sanitise).
+    # Preserve l'organisation PG -> CH par schema. Editable pour cas d'usage
+    # legacy (regroupement dans une base unique).
+    default_ch_db = sanitize_ch_identifier(schema, fallback=ch_cfg.database)
+    ch_database = st.text_input(
+        "Base cible ClickHouse",
+        value=default_ch_db,
+        key=f"mig_ch_db::{schema}",
+        help=(
+            "Par defaut, le nom du schema PG est propose. La base sera creee "
+            "cote ClickHouse si elle n'existe pas (CREATE DATABASE IF NOT EXISTS)."
+        ),
+    )
     ch_table = st.text_input("Table cible ClickHouse", value=choice)
     truncate = st.checkbox(
         "TRUNCATE la table cible avant insertion (cote ClickHouse uniquement)",

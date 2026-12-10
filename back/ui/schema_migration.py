@@ -25,6 +25,7 @@ import streamlit as st
 from config.logging import get_logger
 from config.settings import PostgresSettings, is_demo_mode, settings
 from core.clickhouse_connector import make_client
+from core.loader import sanitize_ch_identifier
 from core.postgres_connector import PostgresConnector
 from core.schema_analyzer import SchemaAnalyzer
 from core.schema_migrator import (
@@ -106,7 +107,21 @@ def _tab_new_plan() -> None:
         return
 
     pg_schema = st.selectbox("Schema source", schemas, key="sm_schema")
-    ch_database = st.text_input("Base cible CH", value=settings.clickhouse.database)
+    # Un schema PG = une base CH (preserve l'organisation PG cote cible).
+    # Cle de session dependante du schema : si l'utilisateur edite la base
+    # pour `paca`, l'edition ne contamine pas la valeur par defaut proposee
+    # pour `autre_schema` au changement de selection.
+    default_ch_db = sanitize_ch_identifier(pg_schema, fallback="geocube")
+    ch_database = st.text_input(
+        "Base cible CH",
+        value=default_ch_db,
+        key=f"sm_ch_db::{pg_schema}",
+        help=(
+            "Par defaut, une base ClickHouse portant le nom du schema source est "
+            "proposee et sera creee si elle n'existe pas (ensure_database). "
+            "Modifiable pour regrouper plusieurs schemas dans une meme base."
+        ),
+    )
 
     c1, c2 = st.columns(2)
     strategy_label = c1.selectbox(
