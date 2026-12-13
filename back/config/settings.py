@@ -19,7 +19,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # ne propage pas env_file de la classe parent aux sous-modeles instancies
 # par default_factory.
 _ENV_FILE = PROJECT_ROOT / ".env"
-_ENV_ENCODING = "utf-8"
+# utf-8-sig : tolere les .env sauvegardes avec BOM par des editeurs Windows
+# (Notepad). Un .env commencant par "﻿" est silencieusement rejete par
+# pydantic-settings avec encoding="utf-8", ce qui fait tomber tous les
+# settings sur leurs defauts hardcodes (bug historique difficile a diagnostiquer).
+_ENV_ENCODING = "utf-8-sig"
 
 
 class AppEnv(str, Enum):
@@ -144,8 +148,8 @@ class Settings(BaseSettings):
     """Agregateur de toutes les sous-configurations."""
 
     model_config = SettingsConfigDict(
-        env_file=PROJECT_ROOT / ".env",
-        env_file_encoding="utf-8",
+        env_file=_ENV_FILE,
+        env_file_encoding=_ENV_ENCODING,
         extra="ignore",
     )
 

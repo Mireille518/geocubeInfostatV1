@@ -256,6 +256,19 @@ def _render_plan_preview(preview: dict, plan: SchemaMigrationPlan) -> None:
 
 
 def _launch_run(mig: SchemaMigrator, plan: SchemaMigrationPlan, preview: dict) -> None:
+    # Pre-flight : refuser de creer un run si la config PG n'est pas
+    # exploitable depuis le thread de fond. Evite les historiques pollues
+    # par N erreurs identiques "Configuration PG incomplete".
+    pg_cfg_check = _effective_pg_settings()
+    if not pg_cfg_check.is_configured():
+        st.error(
+            "Configuration PostgreSQL incomplete (hote, utilisateur ou base "
+            "manquants). Renseignez d'abord la page **Connexions** OU "
+            "mettez a jour `.env` (sans BOM), puis relancez.",
+            icon=":material/error:",
+        )
+        return
+
     try:
         run = mig.start_run(plan, preview=preview)
     except ValueError as exc:
@@ -264,18 +277,31 @@ def _launch_run(mig: SchemaMigrator, plan: SchemaMigrationPlan, preview: dict) -
 
     st.session_state["_current_schema_run"] = run.id
 
+    # CRITIQUE : on capture ici (dans le main thread) les settings PG/CH
+    # effectifs AVANT de lancer le thread. `st.session_state` est inaccessible
+    # depuis un thread daemon (ScriptRunContext), donc `_effective_pg_settings()`
+    # appele depuis le thread retombait sur `.env` et perdait l'override UI
+    # page Connexions. Resultat : toutes les tables echouaient avec
+    # "Configuration PostgreSQL incomplete" alors que l'UI etait OK.
+    pg_cfg = _effective_pg_settings()
+    ch_cfg = settings.clickhouse
+    state_db = settings.migration.state_db_path
+
     # Lancement reel en thread de fond (daemon=True pour ne pas bloquer le
     # process principal si l'utilisateur ferme Streamlit).
-    def _bg_execute(run_id: int, plan: SchemaMigrationPlan) -> None:
+    def _bg_execute(
+        run_id: int, plan: SchemaMigrationPlan,
+        pg_cfg: PostgresSettings, ch_cfg, state_db_path,
+    ) -> None:
         try:
-            # On reconstruit le migrator cote thread pour avoir ses propres
-            # connecteurs (psycopg3 n'est pas thread-safe au niveau connexion).
-            local_pg = PostgresConnector(_effective_pg_settings())
-            local_ch = make_client(settings.clickhouse)
-            local_store = _store()
+            # On reconstruit le migrator cote thread avec les settings capturees
+            # cote main thread. Les connecteurs psycopg3 ne sont pas thread-safe
+            # au niveau connexion, donc chaque thread a les siens.
+            local_pg = PostgresConnector(pg_cfg)
+            local_ch = make_client(ch_cfg)
+            local_store = SchemaRunStore(state_db_path)
             local_mig = SchemaMigrator(
-                local_pg, local_ch, local_store,
-                settings.migration.state_db_path,
+                local_pg, local_ch, local_store, state_db_path,
             )
             run_obj = local_store.get_run(run_id)
             if run_obj is None:
@@ -288,7 +314,9 @@ def _launch_run(mig: SchemaMigrator, plan: SchemaMigrationPlan, preview: dict) -
             logger.exception("bg_execute_crashed", run_id=run_id)
 
     t = threading.Thread(
-        target=_bg_execute, args=(run.id, plan), daemon=True,
+        target=_bg_execute,
+        args=(run.id, plan, pg_cfg, ch_cfg, state_db),
+        daemon=True,
         name=f"schema_run_{run.id}",
     )
     t.start()
